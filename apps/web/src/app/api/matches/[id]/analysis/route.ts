@@ -8,7 +8,7 @@ import {
   saveAnalysisReport,
 } from "@/lib/repository";
 import { buildAnalysisReport } from "@/lib/analysis-engine";
-import type { ReportType } from "@/lib/types";
+import type { ReportType, ReportVisualEvidence } from "@/lib/types";
 
 const REPORT_TYPES: ReportType[] = ["team", "tactical", "individual", "goalkeeper"];
 
@@ -44,6 +44,7 @@ export async function POST(
       jobId?: string;
       reportType?: ReportType;
       targetPlayerId?: string | null;
+      visualEvidence?: ReportVisualEvidence[];
     };
 
     if (!body.jobId || !body.reportType || !REPORT_TYPES.includes(body.reportType)) {
@@ -77,6 +78,27 @@ export async function POST(
       { match, job, tracking, players, targetPlayerId: body.targetPlayerId || null },
       body.reportType
     );
+
+    // Stage 6: attach sanitized annotated stills (captured by the visual studio).
+    if (Array.isArray(body.visualEvidence)) {
+      const stills = body.visualEvidence
+        .filter(
+          (v) =>
+            v &&
+            typeof v.t === "number" &&
+            typeof v.label === "string" &&
+            typeof v.imageDataUrl === "string" &&
+            v.imageDataUrl.startsWith("data:image/") &&
+            v.imageDataUrl.length <= 400_000
+        )
+        .slice(0, 6)
+        .map((v) => ({
+          t: Math.round(v.t * 10) / 10,
+          label: String(v.label).slice(0, 140),
+          imageDataUrl: v.imageDataUrl,
+        }));
+      if (stills.length) payload.visualEvidence = stills;
+    }
     const report = saveAnalysisReport({
       matchId: id,
       jobId: job.id,

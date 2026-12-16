@@ -181,6 +181,11 @@ function initializeSchema(db: SqliteDatabase): void {
     ocr_engine: "TEXT",
     uncertain_cases_json: "TEXT NOT NULL DEFAULT '[]'",
   });
+
+  // Stage 6 (visual analysis): per-frame snapshots for overlay rendering
+  ensureColumns(db, "tracking_results", {
+    frame_snapshots_json: "TEXT NOT NULL DEFAULT '[]'",
+  });
 }
 
 export function getDb(): SqliteDatabase {

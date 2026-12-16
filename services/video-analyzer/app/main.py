@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.job_manager import Stage2JobManager
 from app.jersey_ocr import get_active_engine, tesseract_available
+from app.tracker_pipeline import render_annotated_video
 
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi"}
 
@@ -317,6 +319,111 @@ def get_job_frame(job_id: str, filename: str) -> FileResponse:
     if not frame_path.exists() or not frame_path.is_file():
         raise HTTPException(status_code=404, detail="Frame image not found")
     return FileResponse(path=str(frame_path), media_type="image/jpeg")
+
+
+# ============================================================================
+# Stage 6: annotated video export (the "analyzed copy"; original never touched)
+# ============================================================================
+ANNOTATED_ROOT = Path(
+    os.getenv("STAGE2_ANNOTATED_DIR", str(PROJECT_ROOT / "storage" / "annotated"))
+)
+_annotated_states: Dict[str, Dict[str, Any]] = {}
+_annotated_lock = threading.Lock()
+
+
+class RenderAnnotatedRequest(BaseModel):
+    video_path: str = Field(..., min_length=1)
+    team_one_name: str = Field(default="T1")
+    team_one_color: str = Field(default="#10b981")
+    team_two_name: str = Field(default="T2")
+    team_two_color: str = Field(default="#ef4444")
+    jersey_overrides: Dict[str, int] = Field(default_factory=dict)
+
+
+@app.post("/api/v1/jobs/{job_id}/render-annotated")
+def start_render_annotated(job_id: str, payload: RenderAnnotatedRequest) -> Dict[str, Any]:
+    record = job_manager.get_job(job_id)
+    if not record or record.get("status") != "completed" or not record.get("result"):
+        raise HTTPException(
+            status_code=409,
+            detail="المهمة غير مكتملة — لا توجد نتائج تتبّع صالحة للتصدير.",
+        )
+    with _annotated_lock:
+        state = _annotated_states.get(job_id)
+        if state and state.get("status") in ("running", "ready"):
+            return {"jobId": job_id, **state}
+        _annotated_states[job_id] = {"status": "running", "progress": 0, "error": None}
+
+    video_path = Path(payload.video_path)
+    if not video_path.exists():
+        with _annotated_lock:
+            _annotated_states[job_id] = {
+                "status": "failed",
+                "progress": 0,
+                "error": "ملف الفيديو غير موجود على القرص.",
+            }
+        raise HTTPException(status_code=404, detail="Video file not found on disk")
+
+    out_path = ANNOTATED_ROOT / f"{job_id}.mp4"
+    try:
+        overrides = {int(k): int(v) for k, v in (payload.jersey_overrides or {}).items()}
+    except (TypeError, ValueError):
+        overrides = {}
+
+    def _worker() -> None:
+        try:
+
+            def _cb(pct: int) -> None:
+                with _annotated_lock:
+                    if job_id in _annotated_states:
+                        _annotated_states[job_id]["progress"] = int(pct)
+
+            render_annotated_video(
+                video_path=video_path,
+                result=record["result"],
+                out_path=out_path,
+                team_one_name=payload.team_one_name,
+                team_one_color=payload.team_one_color,
+                team_two_name=payload.team_two_name,
+                team_two_color=payload.team_two_color,
+                jersey_overrides=overrides,
+                progress_callback=_cb,
+            )
+            with _annotated_lock:
+                _annotated_states[job_id] = {"status": "ready", "progress": 100, "error": None}
+        except Exception as exc:  # noqa: BLE001 — surfaced to the UI verbatim
+            with _annotated_lock:
+                _annotated_states[job_id] = {
+                    "status": "failed",
+                    "progress": 0,
+                    "error": str(exc),
+                }
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"jobId": job_id, "status": "running", "progress": 0}
+
+
+@app.get("/api/v1/jobs/{job_id}/annotated")
+def get_annotated_status(job_id: str) -> Dict[str, Any]:
+    with _annotated_lock:
+        state = _annotated_states.get(job_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="لم يبدأ تصدير النسخة المعلّمة بعد.")
+    return {"jobId": job_id, **state}
+
+
+@app.get("/api/v1/jobs/{job_id}/annotated/video")
+def get_annotated_video(job_id: str) -> FileResponse:
+    path = ANNOTATED_ROOT / f"{job_id}.mp4"
+    with _annotated_lock:
+        state = _annotated_states.get(job_id)
+    if not state or state.get("status") != "ready" or not path.exists():
+        raise HTTPException(status_code=409, detail="النسخة المعلّمة غير جاهزة بعد.")
+    return FileResponse(
+        path=str(path),
+        media_type="video/mp4",
+        filename=f"analyzed_{job_id}.mp4",
+    )
 
 
 if __name__ == "__main__":

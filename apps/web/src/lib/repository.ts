@@ -862,6 +862,7 @@ function rowToTrackingResult(row: Record<string, unknown>): TrackingResultRecord
     tracks: JSON.parse(String(row.tracks_json || "[]")),
     uncertainCases: JSON.parse(String(row.uncertain_cases_json || "[]")),
     ballPoints: JSON.parse(String(row.ball_points_json || "[]")),
+    frameSnapshots: JSON.parse(String(row.frame_snapshots_json || "[]")),
     calibrationNote: String(row.calibration_note ?? ""),
     createdAt: String(row.created_at),
   };
@@ -1029,15 +1030,15 @@ export async function syncJobWithFastApi(
 
         if (nextStatus === "completed" && remote.result) {
           const r = remote.result;
-          db.prepare(
+            db.prepare(
             `INSERT OR REPLACE INTO tracking_results (
               job_id, owner_id, tracker_engine, model_name, sample_fps,
               video_resolution_json, frames_processed, total_player_tracks,
               team_one_tracks, team_two_tracks, uncertain_tracks,
               ball_detections_count, ball_detection_rate,
               keyframes_json, tracks_json, ball_points_json, calibration_note, created_at,
-              ocr_engine, uncertain_cases_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ocr_engine, uncertain_cases_json, frame_snapshots_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             job.id,
             ownerId,
@@ -1058,7 +1059,8 @@ export async function syncJobWithFastApi(
             r.calibrationNote || "",
             now,
             r.ocrEngine || null,
-            JSON.stringify(r.uncertainCases || [])
+            JSON.stringify(r.uncertainCases || []),
+            JSON.stringify(r.frameSnapshots || [])
           );
           db.prepare("UPDATE matches SET status = 'completed', updated_at = ? WHERE id = ?").run(
             now,

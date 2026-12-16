@@ -109,6 +109,20 @@ class Stage2PipelineTests(unittest.TestCase):
             self.assertGreater(result["ballDetectionsCount"], 0)
             self.assertGreater(len(result["keyframes"]), 0)
 
+            # Stage 6: per-frame snapshots (normalized bboxes) for the visual engine
+            snaps = result.get("frameSnapshots") or []
+            self.assertGreater(len(snaps), 0)
+            first = snaps[0]
+            self.assertIn("t", first)
+            self.assertGreaterEqual(len(first["p"]), 2)  # at least the two players
+            for row in first["p"]:
+                self.assertEqual(len(row), 6)  # [tid, x1, y1, x2, y2, kitConf]
+                for v in row[1:5]:
+                    self.assertGreaterEqual(v, 0.0)
+                    self.assertLessEqual(v, 1.0)
+            self.assertIsNotNone(first["b"])
+            self.assertEqual(len(first["b"]), 5)  # [x1, y1, x2, y2, ballConf]
+
             for trk in result["tracks"]:
                 self.assertGreaterEqual(trk["firstSeenSec"], 1.0)
                 self.assertLessEqual(trk["lastSeenSec"], 3.0)

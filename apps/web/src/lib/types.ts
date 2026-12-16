@@ -87,6 +87,25 @@ export interface TrackingKeyframe {
   ballDetected: boolean;
 }
 
+// ---------- Stage 6: Visual annotation snapshots (per sampled frame) ----------
+// p rows: [trackId, x1, y1, x2, y2, kitConfidence] — normalized [0-1] camera frame.
+// b: [x1, y1, x2, y2, ballConfidence] | null.
+export type FrameSnapshotPlayerRow = [number, number, number, number, number, number];
+export type FrameSnapshotBallRow = [number, number, number, number, number];
+
+export interface FrameSnapshot {
+  t: number;
+  p: FrameSnapshotPlayerRow[];
+  b: FrameSnapshotBallRow | null;
+}
+
+/** One visual evidence still attached to a Stage-4/5 report. */
+export interface ReportVisualEvidence {
+  t: number;
+  label: string;
+  imageDataUrl: string;
+}
+
 export interface TrackingResultRecord {
   jobId: string;
   trackerEngine: TrackerEngine;
@@ -109,6 +128,7 @@ export interface TrackingResultRecord {
   tracks: TrackingTrackRecord[];
   uncertainCases?: UncertainCaseRecord[];
   ballPoints: BallPoint[];
+  frameSnapshots?: FrameSnapshot[];
   calibrationNote: string;
   createdAt: string;
 }
@@ -174,6 +194,8 @@ export interface AnalysisReportPayload {
     ocrEngine?: string;
     keyframeCount: number;
   };
+  /** Stage 6: annotated stills captured from the visual engine (optional). */
+  visualEvidence?: ReportVisualEvidence[];
 }
 
 // ---------- Stage 5: Assistant & reports ----------

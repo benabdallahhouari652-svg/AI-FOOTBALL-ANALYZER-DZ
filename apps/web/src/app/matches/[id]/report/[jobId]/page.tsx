@@ -91,6 +91,17 @@ export default async function MatchReportPage({
     minute: "2-digit",
   });
 
+  // Stage 6: annotated stills captured by the visual studio (saved with reports)
+  const seenEvidence = new Set<string>();
+  const visualEvidence = [...(teamPayload.visualEvidence || []), ...(tacticalPayload.visualEvidence || [])].filter(
+    (ev) => {
+      const key = `${ev.t}-${ev.label}`;
+      if (seenEvidence.has(key)) return false;
+      seenEvidence.add(key);
+      return typeof ev.imageDataUrl === "string" && ev.imageDataUrl.startsWith("data:image/");
+    }
+  );
+
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       <ReportToolbar matchId={match.id} matchTitle={match.title} />
@@ -434,6 +445,32 @@ export default async function MatchReportPage({
                   <figcaption className="text-[10px] p-2 font-mono">
                     {kf.timestampLabel} · لاعبون: {kf.playersCount} · الكرة:{" "}
                     {kf.ballDetected ? "مرصودة" : "غير ظاهرة"}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Stage 6: annotated visual evidence stills */}
+        {visualEvidence.length > 0 && (
+          <section>
+            <SectionTitle>لقطات معلّمة من محرك الرسم البصري (المرحلة 6)</SectionTitle>
+            <div className="grid grid-cols-2 print-grid-3 gap-3">
+              {visualEvidence.map((ev, i) => (
+                <figure
+                  key={`${ev.t}-${i}`}
+                  className="print-keep border border-slate-700 rounded-lg overflow-hidden"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={ev.imageDataUrl}
+                    alt={ev.label}
+                    className="w-full h-auto bg-black"
+                    loading="lazy"
+                  />
+                  <figcaption className="text-[10px] p-2 font-mono">
+                    {formatTimeMMSS(ev.t)} · {ev.label} — مرسومة فوق لقطة عينة مرصودة
                   </figcaption>
                 </figure>
               ))}

@@ -16,6 +16,7 @@ import { AnalysisReportPanel } from "./AnalysisReportPanel";
 import { AnalysisTypeBadge, JobStatusBadge } from "./AnalysisBadge";
 import { Stage2TrackingPanel } from "./Stage2TrackingPanel";
 import { Stage3OcrPanel } from "./Stage3OcrPanel";
+import { VisualAnalysisStudio, type StudioCaptureHandle } from "./VisualAnalysisStudio";
 import {
   estimateKitSeparationScore,
   formatBytes,
@@ -73,6 +74,18 @@ export function MatchDetailClient({
   const [playerError, setPlayerError] = useState<string | null>(null);
 
   const separation = estimateKitSeparationScore(match.teamOneColor, match.teamTwoColor);
+
+  // Stage 6: visual studio capture handle (annotated stills for reports)
+  const visualCaptureRef = useRef<StudioCaptureHandle | null>(null);
+
+  // Prefer the previewed job's tracking, else the latest completed result.
+  const visualTracking: TrackingResultRecord | null = (() => {
+    if (activePreviewJob && trackingResults[activePreviewJob.id]) {
+      return trackingResults[activePreviewJob.id];
+    }
+    const completed = match.jobs.filter((j) => j.status === "completed" && trackingResults[j.id]);
+    return completed.length ? trackingResults[completed[completed.length - 1].id] : null;
+  })();
 
   function previewWindow(job: AnalysisJobRecord) {
     const vid = videoRef.current;
@@ -266,6 +279,14 @@ export function MatchDetailClient({
         )}
       </section>
 
+      {/* Stage 6: visual analysis studio (annotation engine + tactical views) */}
+      <VisualAnalysisStudio
+        match={match}
+        tracking={visualTracking}
+        players={players}
+        captureRef={visualCaptureRef}
+      />
+
       <Stage2TrackingPanel
         match={match}
         jobs={match.jobs}
@@ -297,6 +318,7 @@ export function MatchDetailClient({
         initialResults={trackingResults}
         players={players}
         onJumpToTimestamp={jumpToTimestamp}
+        visualCaptureRef={visualCaptureRef}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

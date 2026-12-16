@@ -20,8 +20,10 @@ import type {
   MatchWithJobs,
   PlayerRecord,
   ReportType,
+  ReportVisualEvidence,
   TrackingResultRecord,
 } from "@/lib/types";
+import type { StudioCaptureHandle } from "./VisualAnalysisStudio";
 
 interface AnalysisReportPanelProps {
   match: MatchWithJobs;
@@ -29,6 +31,7 @@ interface AnalysisReportPanelProps {
   initialResults: Record<string, TrackingResultRecord>;
   players: PlayerRecord[];
   onJumpToTimestamp: (sec: number) => void;
+  visualCaptureRef?: React.MutableRefObject<StudioCaptureHandle | null>;
 }
 
 const REPORT_TABS: Array<{ id: ReportType; label: string }> = [
@@ -56,6 +59,7 @@ export function AnalysisReportPanel({
   initialResults,
   players,
   onJumpToTimestamp,
+  visualCaptureRef,
 }: AnalysisReportPanelProps) {
   const jobsWithResult = jobs.filter((j) => initialResults[j.id]);
   const [selectedJobId, setSelectedJobId] = useState(jobsWithResult[0]?.id || "");
@@ -64,6 +68,8 @@ export function AnalysisReportPanel({
   const [report, setReport] = useState<AnalysisReportPayload | null>(null);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [visualEvidence, setVisualEvidence] = useState<ReportVisualEvidence[]>([]);
+  const [capturingStills, setCapturingStills] = useState(false);
 
   const selectedJob = jobs.find((j) => j.id === selectedJobId) || jobsWithResult[0] || null;
   const hasTracking = selectedJob ? Boolean(initialResults[selectedJob.id]) : false;
@@ -111,6 +117,7 @@ export function AnalysisReportPanel({
           jobId: selectedJob.id,
           reportType,
           targetPlayerId: reportType === "individual" ? targetPlayerId || null : null,
+          visualEvidence: visualEvidence.length ? visualEvidence : undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -124,6 +131,53 @@ export function AnalysisReportPanel({
       setReport(data.report.payload);
     } finally {
       setGenerating(false);
+    }
+  }
+
+  /** Stage 6: capture annotated stills (real frame + engine overlays) from the studio. */
+  async function handleCaptureStills() {
+    const tracking = selectedJob ? initialResults[selectedJob.id] : null;
+    if (!tracking || !visualCaptureRef?.current) return;
+    setCapturingStills(true);
+    setError(null);
+    try {
+      const snaps = tracking.frameSnapshots || [];
+      const times: number[] = [];
+      const firstEvidence = report?.findings
+        .flatMap((f) => f.evidence.map((ev) => ev.t))
+        .sort((a, b) => a - b)[0];
+      if (typeof firstEvidence === "number") times.push(firstEvidence);
+      if (snaps.length) {
+        const picks = Math.min(3, snaps.length);
+        for (let i = 0; i < picks; i++) {
+          const idx = Math.floor((i * (snaps.length - 1)) / Math.max(1, picks - 1));
+          times.push(snaps[idx].t);
+        }
+      }
+      if (!times.length) {
+        times.push((selectedJob?.startTimeSec || 0) + 1);
+      }
+      const unique = [...new Set(times.map((t) => Math.round(t * 10) / 10))].slice(0, 4);
+      const captured: ReportVisualEvidence[] = [];
+      for (const t of unique) {
+        const url = await visualCaptureRef.current?.capture(t);
+        if (url) {
+          captured.push({
+            t,
+            label: `لقطة معلّمة عند ${formatTimeMMSS(t)}`,
+            imageDataUrl: url,
+          });
+        }
+      }
+      if (!captured.length) {
+        setError(
+          "تعذر التقاط لقطات — تأكد من وجود نتائج تتبّع وأن مشغّل الفيديو في الاستوديو جاهز."
+        );
+        return;
+      }
+      setVisualEvidence(captured);
+    } finally {
+      setCapturingStills(false);
     }
   }
 
@@ -232,6 +286,22 @@ export function AnalysisReportPanel({
             <span>{report ? "إعادة توليد التقرير" : "توليد التقرير من البيانات"}</span>
           </button>
 
+          {hasTracking && visualCaptureRef && (
+            <button
+              type="button"
+              onClick={handleCaptureStills}
+              disabled={capturingStills}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-pink-500/40 bg-pink-500/15 hover:bg-pink-500/25 disabled:opacity-50 text-pink-200 font-bold px-4 py-2 text-xs"
+            >
+              {capturingStills ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileText className="h-3.5 w-3.5" />
+              )}
+              <span>التقاط لقطات معلّمة ({visualEvidence.length})</span>
+            </button>
+          )}
+
           {selectedJob && hasTracking && (
             <Link
               href={`/matches/${match.id}/report/${selectedJob.id}`}
@@ -249,6 +319,40 @@ export function AnalysisReportPanel({
           </p>
         )}
       </div>
+
+      {/* Stage 6: captured annotated stills (embedded into the saved report) */}
+      {visualEvidence.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-300">
+              لقطات معلّمة جاهزة للإدراج ({visualEvidence.length}) — تُحفظ مع التقرير عند التوليد
+            </p>
+            <button
+              type="button"
+              onClick={() => setVisualEvidence([])}
+              className="text-[11px] text-slate-500 hover:text-rose-300"
+            >
+              مسح الكل
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {visualEvidence.map((ev, i) => (
+              <figure key={i} className="rounded-lg border border-slate-800 overflow-hidden bg-black">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={ev.imageDataUrl}
+                  alt={ev.label}
+                  className="w-full h-auto"
+                  loading="lazy"
+                />
+                <figcaption className="px-2 py-1.5 text-[10px] text-slate-400 font-mono">
+                  {ev.label}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Report body */}
       {report ? (

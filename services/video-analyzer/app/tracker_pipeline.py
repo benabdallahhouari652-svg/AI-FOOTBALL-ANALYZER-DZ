@@ -361,6 +361,9 @@ def run_stage2_tracking(
         tracks: Dict[int, TrackAccumulator] = {}
         ball_points: List[Dict[str, Any]] = []
         keyframes: List[Dict[str, Any]] = []
+        # Per-frame snapshots (normalized bboxes) feeding the visual annotation
+        # engine: overlay boxes, trails, arrows and pressure maps on the video.
+        frame_snapshots: List[Dict[str, Any]] = []
         frames_processed = 0
         ball_frames = 0
         synthetic_fallback_id = -1
@@ -469,6 +472,36 @@ def run_stage2_tracking(
                             "y": round(min(1.0, max(0.0, ((by1 + by2) * 0.5) / max(1, fh))), 4),
                             "confidence": round(best_ball.confidence, 3),
                         }
+                    )
+
+                # Snapshot for the visual engine (normalized [0-1] bboxes).
+                # p rows: [trackId, x1, y1, x2, y2, kitConfidence]; b: ball bbox + conf.
+                if len(frame_snapshots) < 600:
+                    snap_players: List[List[Any]] = []
+                    for item in player_overlays:
+                        sx1, sy1, sx2, sy2 = item["bbox"]
+                        snap_players.append(
+                            [
+                                item["track_id"],
+                                round(sx1 / max(1, fw), 4),
+                                round(sy1 / max(1, fh), 4),
+                                round(sx2 / max(1, fw), 4),
+                                round(sy2 / max(1, fh), 4),
+                                round(item["confidence"], 3),
+                            ]
+                        )
+                    snap_ball: Optional[List[Any]] = None
+                    if best_ball is not None:
+                        cbx1, cby1, cbx2, cby2 = best_ball.bbox_xyxy
+                        snap_ball = [
+                            round(cbx1 / max(1, fw), 4),
+                            round(cby1 / max(1, fh), 4),
+                            round(cbx2 / max(1, fw), 4),
+                            round(cby2 / max(1, fh), 4),
+                            round(best_ball.confidence, 3),
+                        ]
+                    frame_snapshots.append(
+                        {"t": match_timestamp_sec, "p": snap_players, "b": snap_ball}
                     )
 
                 should_save_keyframe = (
@@ -625,7 +658,237 @@ def run_stage2_tracking(
             "tracks": final_tracks,
             "uncertainCases": uncertain_cases,
             "ballPoints": ball_points[:240],
+            "frameSnapshots": frame_snapshots[:600],
             "calibrationNote": "الإحداثيات معيارية [0-1] داخل إطار الكاميرا؛ لا يتم ادعاء قياس سرعة (كم/س) أو مسافة (متر) حقيقية بدون معايرة الملعب.",
+        }
+    finally:
+        cap.release()
+
+
+# ============================================================================
+# Stage 6: annotated video export (the "analyzed copy").
+# The ORIGINAL file is never modified — this writes a separate MP4 with the
+# same overlay semantics as the web canvas (observed vs interpolated styles).
+# cv2.putText cannot shape Arabic, so on-video text is ASCII-only (T1/T2,
+# timestamps); full Arabic names remain in the web overlay & reports.
+# ============================================================================
+
+
+def _hex_to_bgr(hex_color: str) -> Tuple[int, int, int]:
+    h = (hex_color or "").lstrip("#")
+    if len(h) != 6:
+        return (60, 60, 60)
+    try:
+        r = int(h[0:2], 16)
+        g = int(h[2:4], 16)
+        b = int(h[4:6], 16)
+        return (b, g, r)
+    except ValueError:
+        return (60, 60, 60)
+
+
+def _lerp4(a: List[float], b: List[float], k: float) -> List[float]:
+    return [a[i] + (b[i] - a[i]) * k for i in range(4)]
+
+
+def render_annotated_video(
+    *,
+    video_path: Path,
+    result: Dict[str, Any],
+    out_path: Path,
+    team_one_name: str,
+    team_one_color: str,
+    team_two_name: str,
+    team_two_color: str,
+    jersey_overrides: Optional[Dict[int, int]] = None,
+    progress_callback: Optional[Callable[[int], None]] = None,
+) -> Dict[str, Any]:
+    """Render the analyzed-window MP4 with boxes, IDs, jerseys, ball, trails, arrows."""
+    snaps: List[Dict[str, Any]] = sorted(result.get("frameSnapshots") or [], key=lambda s: s["t"])
+    if not snaps:
+        raise ValueError("لا توجد لقطات إطارية (frameSnapshots) — أعد تشغيل المعالجة أولاً.")
+
+    tracks_meta: Dict[int, Dict[str, Any]] = {}
+    for t in result.get("tracks") or []:
+        tracks_meta[int(t["trackId"])] = t
+    overrides = jersey_overrides or {}
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Unable to open video: {video_path}")
+    try:
+        native_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        if native_fps <= 0.0 or native_fps > 240.0:
+            native_fps = 25.0
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Invalid video dimensions.")
+
+        win_start = float(result.get("windowStartSec") or snaps[0]["t"])
+        win_end = float(result.get("windowEndSec") or snaps[-1]["t"])
+        start_idx = int(round(win_start * native_fps))
+        end_idx = int(round(win_end * native_fps))
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if total_frames > 0:
+            end_idx = min(end_idx, total_frames - 1)
+        span = max(1, end_idx - start_idx)
+
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        writer = cv2.VideoWriter(
+            str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), native_fps, (width, height)
+        )
+        if not writer.isOpened():
+            raise RuntimeError("تعذر تهيئة كاتب الفيديو (mp4v).")
+
+        t1_bgr = _hex_to_bgr(team_one_color)
+        t2_bgr = _hex_to_bgr(team_two_color)
+        unc_bgr = (100, 116, 130)
+        ball_bgr = (21, 202, 250)  # yellow-ish BGR
+        arrow_bgr = (255, 191, 56)  # sky-ish BGR
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_idx)
+        snap_ts = [float(s["t"]) for s in snaps]
+        idx = 0  # pointer: last snapshot with t <= frame time
+        rendered = 0
+
+        for frame_idx in range(start_idx, end_idx + 1):
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            t = frame_idx / native_fps
+            while idx + 1 < len(snaps) and snap_ts[idx + 1] <= t:
+                idx += 1
+
+            # --- interpolated snapshot state ---
+            i0 = idx
+            i1 = min(idx + 1, len(snaps) - 1)
+            span_t = snap_ts[i1] - snap_ts[i0]
+            k = max(0.0, min(1.0, (t - snap_ts[i0]) / span_t)) if span_t > 0 else 0.0
+            observed = abs(t - snap_ts[i0]) <= 0.08 or abs(t - snap_ts[i1]) <= 0.08
+
+            s0, s1 = snaps[i0], snaps[i1]
+            by0 = {int(r[0]): r for r in s0.get("p", [])}
+            by1 = {int(r[0]): r for r in s1.get("p", [])}
+
+            # trails (observed centers within trailing 2s)
+            trail_pts: Dict[int, List[Tuple[float, float]]] = {}
+            for j in range(0, i1 + 1):
+                if snap_ts[j] < t - 2.0:
+                    continue
+                for r in snaps[j].get("p", []):
+                    cx = (r[1] + r[3]) / 2.0
+                    cy = (r[2] + r[4]) / 2.0
+                    trail_pts.setdefault(int(r[0]), []).append((cx, cy))
+
+            # trails + arrows first (under boxes)
+            for tid, pts in trail_pts.items():
+                if len(pts) < 2:
+                    continue
+                meta = tracks_meta.get(tid, {})
+                team = meta.get("teamSide", "uncertain")
+                color = t1_bgr if team == "team_one" else t2_bgr if team == "team_two" else unc_bgr
+                px = [(int(x * width), int(y * height)) for x, y in pts]
+                for a, b in zip(px[:-1], px[1:]):
+                    cv2.line(frame, a, b, color, 2, cv2.LINE_AA)
+                for p in px:
+                    cv2.circle(frame, p, 3, color, -1, cv2.LINE_AA)
+                ax, ay = px[-2]
+                bx, by = px[-1]
+                if abs(bx - ax) + abs(by - ay) >= max(4, int(width * 0.008)):
+                    cv2.arrowedLine(frame, (ax, ay), (bx, by), arrow_bgr, 2, cv2.LINE_AA, tipLength=0.35)
+
+            # player boxes + label chips
+            active_ids = set(by0.keys()) | set(by1.keys())
+            for tid in active_ids:
+                r0 = by0.get(tid)
+                r1 = by1.get(tid)
+                src = r0 or r1
+                if r0 and r1:
+                    box = _lerp4(r0[1:5], r1[1:5], k)
+                    kit_conf = r0[5] + (r1[5] - r0[5]) * k
+                else:
+                    box = list(src[1:5])
+                    kit_conf = float(src[5])
+                meta = tracks_meta.get(tid, {})
+                team = meta.get("teamSide", "uncertain")
+                color = t1_bgr if team == "team_one" else t2_bgr if team == "team_two" else unc_bgr
+                x1, y1, x2, y2 = [int(v * (width if i % 2 == 0 else height)) for i, v in enumerate(box)]
+                thickness = 3 if observed else 2
+                if observed:
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
+                else:  # interpolated → dashed illusion via segments
+                    dash = 10
+                    for x in range(x1, x2, dash * 2):
+                        cv2.line(frame, (x, y1), (min(x + dash, x2), y1), color, thickness)
+                        cv2.line(frame, (x, y2), (min(x + dash, x2), y2), color, thickness)
+                    for y in range(y1, y2, dash * 2):
+                        cv2.line(frame, (x1, y), (x1, min(y + dash, y2)), color, thickness)
+                        cv2.line(frame, (x2, y), (x2, min(y + dash, y2)), color, thickness)
+
+                # jersey: coach override > OCR read > track id
+                jersey = overrides.get(int(tid))
+                src_label = "LINK" if jersey is not None else None
+                if jersey is None:
+                    ocr = meta.get("jerseyOcr") or {}
+                    if ocr.get("state") == "read" and ocr.get("number") is not None:
+                        jersey = int(ocr["number"])
+                        src_label = f"OCR{int(round(float(ocr.get('confidence') or 0) * 100))}"
+                if jersey is not None:
+                    label = f"#{jersey}" + (f" {src_label}" if src_label else "")
+                else:
+                    label = f"#{tid}"
+                team_tag = "T1" if team == "team_one" else "T2" if team == "team_two" else "T?"
+                sub = f"{team_tag} {int(round(kit_conf * 100))}%"
+                (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+                (sw, sh), _ = cv2.getTextSize(sub, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                chip_y = max(0, y1 - th - 14)
+                cv2.rectangle(frame, (x1, chip_y), (x1 + tw + 10, chip_y + th + 8), color, -1)
+                cv2.putText(frame, label, (x1 + 5, chip_y + th + 1), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (15, 23, 42), 2, cv2.LINE_AA)
+                cv2.rectangle(frame, (x1, chip_y + th + 8), (x1 + sw + 10, chip_y + th + 8 + sh + 6), (42, 23, 15), -1)
+                cv2.putText(frame, sub, (x1 + 5, chip_y + th + 8 + sh + 3), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (248, 250, 252), 1, cv2.LINE_AA)
+
+            # ball
+            b0, b1 = s0.get("b"), s1.get("b")
+            if b0 or b1:
+                if b0 and b1:
+                    bb = _lerp4(b0[:4], b1[:4], k)
+                    bconf = b0[4] + (b1[4] - b0[4]) * k
+                else:
+                    bb = list((b0 or b1)[:4])
+                    bconf = float((b0 or b1)[4])
+                bx1, by1_, bx2, by2 = [int(v * (width if i % 2 == 0 else height)) for i, v in enumerate(bb)]
+                cx, cy = (bx1 + bx2) // 2, (by1_ + by2) // 2
+                radius = max(8, max(bx2 - bx1, by2 - by1_) // 2)
+                cv2.circle(frame, (cx, cy), radius, ball_bgr, 2, cv2.LINE_AA)
+                cv2.putText(
+                    frame, f"BALL {int(round(bconf * 100))}%", (cx + radius + 4, cy + 4),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (18, 231, 254), 1, cv2.LINE_AA,
+                )
+
+            # ASCII HUD (cv2 cannot shape Arabic)
+            hud = (
+                f"MATCH {_format_mmss(t)} | T1:{sum(1 for r in by0.values() if tracks_meta.get(int(r[0]), {}).get('teamSide') == 'team_one')}"
+                f" T2:{sum(1 for r in by0.values() if tracks_meta.get(int(r[0]), {}).get('teamSide') == 'team_two')}"
+                f" | {'OBSERVED' if observed else 'INTERP'} | ANALYZED COPY"
+            )
+            cv2.rectangle(frame, (0, 0), (width, 30), (23, 17, 10), -1)
+            cv2.putText(frame, hud, (10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 231, 110), 1, cv2.LINE_AA)
+
+            writer.write(frame)
+            rendered += 1
+            if progress_callback and rendered % 10 == 0:
+                progress_callback(int(rendered / span * 100))
+
+        writer.release()
+        if rendered == 0:
+            raise RuntimeError("لم تُرسم أي إطارات (نافذة زمنية فارغة؟).")
+        if progress_callback:
+            progress_callback(100)
+        return {
+            "outputPath": str(out_path),
+            "framesRendered": rendered,
+            "windowStartSec": win_start,
+            "windowEndSec": win_end,
         }
     finally:
         cap.release()
