@@ -18,8 +18,9 @@ class VideoServiceStage1Tests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["status"], "ok")
-        self.assertEqual(body["stage"], "stage_1_mvp")
+        self.assertEqual(body["stage"], "stage_2_tracking")
         self.assertEqual(body["supported_formats"], ["MP4", "MOV", "AVI"])
+        self.assertEqual(body["supported_trackers"], ["bytetrack", "botsort"])
 
     def test_validate_job_rejects_invalid_window(self) -> None:
         res = self.client.post(

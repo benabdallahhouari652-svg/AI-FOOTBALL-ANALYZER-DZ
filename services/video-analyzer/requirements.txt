@@ -3,3 +3,8 @@ uvicorn[standard]==0.34.2
 pydantic==2.11.4
 python-multipart==0.0.20
 httpx==0.28.1
+opencv-python>=4.10.0
+ultralytics>=8.3.0
+lapx>=0.5.9
+scipy>=1.13.0
+numpy>=1.26.4

@@ -1,8 +1,8 @@
-"""FastAPI Video Processing Microservice (Stage 1 Foundation).
+"""FastAPI Video Processing Microservice (Stages 1 & 2).
 
-Provides service health diagnostics, CV dependency readiness checks,
-strict time-window validation, and Stage 1 job registration endpoints.
-Actual frame-by-frame YOLO/ByteTrack/OCR inference is scheduled for Stages 2-3.
+Stage 1: Health diagnostics, video probing, and time-window validation.
+Stage 2: Async background OpenCV + YOLOv8 + ByteTrack/BoT-SORT detection & tracking,
+         kit color classification with confidence scores, and annotated keyframe evidence.
 """
 
 from __future__ import annotations
@@ -13,18 +13,32 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
+
+from app.job_manager import Stage2JobManager
 
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi"}
 
+SERVICE_DIR = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = SERVICE_DIR.parent.parent
+FRAMES_ROOT = Path(
+    os.getenv("STAGE2_FRAMES_DIR", str(PROJECT_ROOT / "storage" / "frames"))
+)
+STATE_DB_PATH = Path(
+    os.getenv("STAGE2_STATE_DB", str(SERVICE_DIR / "jobs_state.db"))
+)
+
+job_manager = Stage2JobManager(state_db_path=STATE_DB_PATH, frames_root=FRAMES_ROOT)
+
 app = FastAPI(
     title="AI Football Analyzer DZ - Video Service",
-    version="0.1.0",
-    description="FastAPI microservice for Stage 1 validation, video probing, and Stage 2+ CV pipeline orchestration.",
+    version="0.2.0",
+    description="FastAPI microservice for video probing, YOLO player/ball detection, ByteTrack/BoT-SORT tracking, and kit classification.",
 )
 
 app.add_middleware(
@@ -52,6 +66,7 @@ class CapabilitiesResponse(BaseModel):
     yolo_available: bool
     easyocr_available: bool
     supported_formats: list[str]
+    supported_trackers: list[str]
     timestamp: str
 
 
@@ -96,6 +111,27 @@ class JobRecord(BaseModel):
     note: str
 
 
+class Stage2RunRequest(BaseModel):
+    match_id: str = Field(..., min_length=1)
+    video_path: str = Field(..., min_length=1)
+    start_time_sec: float = Field(..., ge=0)
+    end_time_sec: float = Field(..., gt=0)
+    team_one_name: str = Field(default="الفريق الأول")
+    team_one_color: str = Field(default="#10b981")
+    team_one_secondary_color: str = Field(default="#ffffff")
+    team_two_name: str = Field(default="الفريق الثاني")
+    team_two_color: str = Field(default="#ef4444")
+    team_two_secondary_color: str = Field(default="#111827")
+    tracker_engine: Literal["bytetrack", "botsort"] = "bytetrack"
+    sample_fps: float = Field(default=2.0, ge=0.5, le=10.0)
+
+    @model_validator(mode="after")
+    def validate_window(self) -> "Stage2RunRequest":
+        if self.end_time_sec <= self.start_time_sec:
+            raise ValueError("end_time_sec must be strictly greater than start_time_sec")
+        return self
+
+
 class VideoProbeRequest(BaseModel):
     file_path: str = Field(..., min_length=1)
 
@@ -119,7 +155,7 @@ _STAGE1_JOBS: dict[str, JobRecord] = {}
 @app.get("/health", response_model=CapabilitiesResponse)
 def health_check() -> CapabilitiesResponse:
     return CapabilitiesResponse(
-        stage="stage_1_mvp",
+        stage="stage_2_tracking",
         service="ai-football-analyzer-dz-video-service",
         status="ok",
         ffmpeg_available=shutil.which("ffmpeg") is not None,
@@ -127,6 +163,7 @@ def health_check() -> CapabilitiesResponse:
         yolo_available=_has_module("ultralytics"),
         easyocr_available=_has_module("easyocr"),
         supported_formats=["MP4", "MOV", "AVI"],
+        supported_trackers=["bytetrack", "botsort"],
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
 
@@ -184,7 +221,11 @@ def probe_video(payload: VideoProbeRequest) -> VideoProbeResponse:
 @app.post("/api/v1/jobs/validate", response_model=JobRecord)
 def validate_and_register_job(payload: JobValidationRequest) -> JobRecord:
     target = Path(payload.video_path)
-    file_verified = target.exists() and target.is_file() and target.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS
+    file_verified = (
+        target.exists()
+        and target.is_file()
+        and target.suffix.lower() in ALLOWED_VIDEO_EXTENSIONS
+    )
 
     job_id = str(uuid.uuid4())
     cv_ready = _has_module("cv2") and _has_module("ultralytics")
@@ -192,9 +233,9 @@ def validate_and_register_job(payload: JobValidationRequest) -> JobRecord:
         "ready_for_stage2" if cv_ready and file_verified else "queued_stage1"
     )
     note = (
-        "تم التحقق من النطاق الزمني والملف. جاهز لمعالجة الرؤية الحاسوبية في المرحلة الثانية."
-        if file_verified
-        else "تم التحقق من النطاق الزمني وحفظ الطلب؛ يرجى التأكد من مسار الفيديو المحلي عند تشغيل المرحلة الثانية."
+        "تم التحقق من النطاق الزمني والملف. جاهز لتشغيل الكشف والتتبع (YOLO + ByteTrack)."
+        if file_verified and cv_ready
+        else "تم التحقق من النطاق الزمني وحفظ الطلب."
     )
 
     record = JobRecord(
@@ -214,12 +255,63 @@ def validate_and_register_job(payload: JobValidationRequest) -> JobRecord:
     return record
 
 
-@app.get("/api/v1/jobs/{job_id}", response_model=JobRecord)
-def get_job(job_id: str) -> JobRecord:
-    record = _STAGE1_JOBS.get(job_id)
-    if not record:
-        raise HTTPException(status_code=404, detail="Analysis job not found")
-    return record
+@app.post("/api/v1/jobs/run")
+def run_stage2_job(payload: Stage2RunRequest) -> Dict[str, Any]:
+    target = Path(payload.video_path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Video file not found on disk")
+    if target.suffix.lower() not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported video extension")
+    if not (_has_module("cv2") and _has_module("ultralytics")):
+        raise HTTPException(
+            status_code=503,
+            detail="OpenCV or Ultralytics YOLO is not installed in this environment",
+        )
+
+    return job_manager.submit_job(
+        match_id=payload.match_id,
+        video_path=str(target),
+        start_time_sec=payload.start_time_sec,
+        end_time_sec=payload.end_time_sec,
+        team_one_name=payload.team_one_name,
+        team_one_color=payload.team_one_color,
+        team_one_secondary_color=payload.team_one_secondary_color,
+        team_two_name=payload.team_two_name,
+        team_two_color=payload.team_two_color,
+        team_two_secondary_color=payload.team_two_secondary_color,
+        tracker_engine=payload.tracker_engine,
+        sample_fps=payload.sample_fps,
+    )
+
+
+@app.post("/api/v1/jobs/{job_id}/cancel")
+def cancel_stage2_job(job_id: str) -> Dict[str, Any]:
+    updated = job_manager.cancel_job(job_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Stage 2 job not found")
+    return updated
+
+
+@app.get("/api/v1/jobs/{job_id}")
+def get_job(job_id: str) -> Any:
+    cv_record = job_manager.get_job(job_id)
+    if cv_record:
+        return cv_record
+    s1_record = _STAGE1_JOBS.get(job_id)
+    if s1_record:
+        return s1_record
+    raise HTTPException(status_code=404, detail="Analysis job not found")
+
+
+@app.get("/api/v1/jobs/{job_id}/frames/{filename}")
+def get_job_frame(job_id: str, filename: str) -> FileResponse:
+    try:
+        frame_path = job_manager.resolve_frame_path(job_id, filename)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid frame identifier")
+    if not frame_path.exists() or not frame_path.is_file():
+        raise HTTPException(status_code=404, detail="Frame image not found")
+    return FileResponse(path=str(frame_path), media_type="image/jpeg")
 
 
 if __name__ == "__main__":
