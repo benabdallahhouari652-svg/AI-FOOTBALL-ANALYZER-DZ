@@ -59,3 +59,55 @@ input[type="range"].pitch-slider::-webkit-slider-thumb {
   border: 2px solid #ffffff;
   box-shadow: 0 0 10px rgba(16, 185, 129, 0.45);
 }
+
+/* ============================================================
+   Stage 5: Print-ready report (browser "Save as PDF") styles
+   ============================================================ */
+@page {
+  margin: 14mm;
+}
+
+@media print {
+  .report-print {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .report-print * {
+    color: #0f172a !important;
+    background: transparent !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+  .report-print .no-print {
+    display: none !important;
+  }
+  .report-print .print-break {
+    page-break-before: always;
+    break-before: page;
+  }
+  .report-print table {
+    page-break-inside: auto;
+  }
+  .report-print tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .report-print img {
+    page-break-inside: avoid;
+  }
+  .report-print .print-grid-3 {
+    display: grid !important;
+    grid-template-columns: repeat(3, 1fr) !important;
+  }
+  .report-print .print-grid-4 {
+    display: grid !important;
+    grid-template-columns: repeat(4, 1fr) !important;
+  }
+  .report-print .print-keep {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

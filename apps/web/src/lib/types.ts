@@ -34,6 +34,25 @@ export type TrackerEngine = "bytetrack" | "botsort";
 
 export type TrackTeamSide = "team_one" | "team_two" | "uncertain";
 
+export type JerseyOcrState = "read" | "uncertain" | "failed" | "unavailable";
+
+export interface JerseyOcrRecord {
+  state: JerseyOcrState;
+  number: number | null;
+  confidence: number;
+  samples: number;
+  readSamples: number;
+  engine: string;
+  cropFilename?: string | null;
+}
+
+export interface UncertainCaseRecord {
+  trackId: number;
+  reasons: string[];
+  teamSide: TrackTeamSide;
+  jerseyOcrState: JerseyOcrState;
+}
+
 export interface TrackingPoint {
   t: number;
   x: number;
@@ -57,6 +76,7 @@ export interface TrackingTrackRecord {
   lastSeenSec: number;
   samplePoints: TrackingPoint[];
   bestFrameFilename: string | null;
+  jerseyOcr?: JerseyOcrRecord | null;
 }
 
 export interface TrackingKeyframe {
@@ -71,6 +91,7 @@ export interface TrackingResultRecord {
   jobId: string;
   trackerEngine: TrackerEngine;
   modelName: string;
+  ocrEngine?: string;
   sampleFps: number;
   videoResolution: {
     width: number;
@@ -86,9 +107,87 @@ export interface TrackingResultRecord {
   ballDetectionRate: number;
   keyframes: TrackingKeyframe[];
   tracks: TrackingTrackRecord[];
+  uncertainCases?: UncertainCaseRecord[];
   ballPoints: BallPoint[];
   calibrationNote: string;
   createdAt: string;
+}
+
+// ---------- Stage 4: Analysis engine reports ----------
+
+export type ReportType = "team" | "tactical" | "individual" | "goalkeeper";
+
+export interface AnalysisFinding {
+  id: string;
+  severity: "info" | "positive" | "attention";
+  title: string;
+  detail: string;
+  metricLabel: string;
+  metricValue: string;
+  evidence: Array<{ t: number; label: string }>;
+}
+
+export interface ZoneOccupancy {
+  zone: string;
+  teamOnePct: number;
+  teamTwoPct: number;
+}
+
+export interface BallInvolvementRow {
+  trackId: number;
+  teamSide: TrackTeamSide;
+  jerseyNumber: number | null;
+  playerName: string | null;
+  proximityEvents: number;
+  sharePct: number;
+  evidenceTimes: number[];
+}
+
+export interface AnalysisReportRecord {
+  id: string;
+  matchId: string;
+  jobId: string;
+  ownerId: string;
+  reportType: ReportType;
+  targetPlayerId: string | null;
+  payload: AnalysisReportPayload;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnalysisReportPayload {
+  engineVersion: string;
+  windowStartSec: number;
+  windowEndSec: number;
+  selectedTeam: TeamSide;
+  analysisType: AnalysisType;
+  summary: string;
+  metrics: Array<{ label: string; value: string; hint?: string }>;
+  findings: AnalysisFinding[];
+  involvement: BallInvolvementRow[];
+  zones: ZoneOccupancy[];
+  caveats: string[];
+  generatedFrom: {
+    framesProcessed: number;
+    totalTracks: number;
+    trackerEngine: string;
+    ocrEngine?: string;
+    keyframeCount: number;
+  };
+}
+
+// ---------- Stage 5: Assistant & reports ----------
+
+export interface AssistantCitation {
+  t?: number;
+  label: string;
+}
+
+export interface AssistantResponse {
+  answer: string;
+  citations: AssistantCitation[];
+  source: "local" | "llm";
+  insufficientData?: boolean;
 }
 
 export interface UserProfile {

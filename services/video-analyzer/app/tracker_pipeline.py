@@ -10,6 +10,12 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Tuple
 
 import cv2
 
+from app.jersey_ocr import (
+    MAX_SAMPLES_PER_TRACK,
+    extract_number_roi,
+    get_active_engine,
+    vote_jersey_number,
+)
 from app.kit_classifier import (
     bgr_to_hex,
     classify_kit_color,
@@ -37,11 +43,27 @@ class DetectorTrackerProtocol(Protocol):
 class UltralyticsDetectorTracker:
     """Per-job YOLOv8 + ByteTrack/BoT-SORT tracker with isolated tracker state."""
 
-    def __init__(self, model_name: Optional[str] = None, imgsz: int = 640, conf: float = 0.25) -> None:
+    def __init__(self, model_name: Optional[str] = None, imgsz: Optional[int] = None, conf: Optional[float] = None) -> None:
         self.model_name = model_name or os.getenv("YOLO_MODEL_PATH", "yolov8n.pt")
+        # Inference size: 960 by default — at 640 the match ball shrinks to a
+        # few pixels and its confidence collapses below any usable threshold.
+        if imgsz is None:
+            try:
+                imgsz = int(os.getenv("YOLO_IMGSZ", "960"))
+            except ValueError:
+                imgsz = 960
         self.imgsz = imgsz
+        # Detection confidence threshold (env-tunable; default = ultralytics 0.25).
+        # Lower values (e.g. 0.15) improve recall for small objects like the ball.
+        if conf is None:
+            try:
+                conf = float(os.getenv("YOLO_CONF", "0.25"))
+            except ValueError:
+                conf = 0.25
         self.conf = conf
         self._model: Any = None
+        self._tracker: Any = None
+        self._tracker_engine_name: Optional[str] = None
 
     def _get_model(self) -> Any:
         if self._model is None:
@@ -50,36 +72,122 @@ class UltralyticsDetectorTracker:
             self._model = YOLO(self.model_name)
         return self._model
 
+    def _get_tracker(self, tracker_engine: str) -> Any:
+        """Service-managed persistent tracker (config/tuned, isolated per job)."""
+        if self._tracker is not None and self._tracker_engine_name == tracker_engine:
+            return self._tracker
+        from types import SimpleNamespace
+
+        cfg_path = Path(__file__).resolve().parent.parent / "config" / f"{tracker_engine}.yaml"
+        if cfg_path.exists():
+            import yaml
+
+            cfg = yaml.safe_load(cfg_path.read_text()) or {}
+        elif tracker_engine == "botsort":
+            cfg = {
+                "tracker_type": "botsort",
+                "track_high_thresh": 0.5,
+                "track_low_thresh": 0.1,
+                "new_track_thresh": 0.6,
+                "track_buffer": 30,
+                "match_thresh": 0.8,
+                "fuse_score": True,
+                "gmc_mode": "sparseOptFlow",
+                "proximity_thresh": 0.5,
+                "appearance_thresh": 0.25,
+                "model": None,
+            }
+        else:
+            cfg = {
+                "tracker_type": "bytetrack",
+                "track_high_thresh": 0.5,
+                "track_low_thresh": 0.1,
+                "new_track_thresh": 0.6,
+                "track_buffer": 30,
+                "match_thresh": 0.8,
+                "fuse_score": True,
+            }
+        tracker: Any = None
+        try:
+            if tracker_engine == "botsort":
+                from ultralytics.trackers.bot_sort import BOTSORT  # type: ignore
+
+                tracker = BOTSORT(SimpleNamespace(**cfg))
+            else:
+                from ultralytics.trackers.byte_tracker import BYTETracker  # type: ignore
+
+                tracker = BYTETracker(SimpleNamespace(**cfg))
+        except Exception:
+            tracker = None
+        if tracker is None:
+            # Safe fallback: ByteTrack with stock defaults.
+            from ultralytics.trackers.byte_tracker import BYTETracker  # type: ignore
+
+            tracker = BYTETracker(
+                SimpleNamespace(
+                    tracker_type="bytetrack",
+                    track_high_thresh=0.5,
+                    track_low_thresh=0.1,
+                    new_track_thresh=0.6,
+                    track_buffer=30,
+                    match_thresh=0.8,
+                    fuse_score=True,
+                )
+            )
+            tracker_engine = "bytetrack"
+        self._tracker = tracker
+        self._tracker_engine_name = tracker_engine
+        return tracker
+
     def track_frame(self, frame_bgr: Any, tracker_engine: TrackerEngine) -> List[FrameDetection]:
         model = self._get_model()
-        tracker_yaml = "botsort.yaml" if tracker_engine == "botsort" else "bytetrack.yaml"
-        results = model.track(
-            frame_bgr,
-            persist=True,
-            tracker=tracker_yaml,
-            classes=[0, 32],
-            conf=self.conf,
-            imgsz=self.imgsz,
-            verbose=False,
-        )
+        results = model.predict(frame_bgr, classes=[0, 32], conf=self.conf, imgsz=self.imgsz, verbose=False)
         detections: List[FrameDetection] = []
         if not results:
             return detections
 
-        boxes = results[0].boxes
+        result = results[0]
+        boxes = result.boxes
         if boxes is None or len(boxes) == 0:
             return detections
 
         xyxy_list = boxes.xyxy.cpu().tolist()
         cls_list = boxes.cls.cpu().tolist()
         conf_list = boxes.conf.cpu().tolist()
-        id_list = boxes.id.cpu().tolist() if boxes.id is not None else [None] * len(xyxy_list)
 
-        for xyxy, cls_val, conf_val, id_val in zip(xyxy_list, cls_list, conf_list, id_list):
+        # Persons: stable IDs from the service-managed tracker. Ultralytics'
+        # model.track() only emits *activated* tracks — a fast ball can never
+        # pass the activation IoU gate — so we run the tracker ourselves and
+        # keep person rows from it (IDs for Stage 3/4), while the ball comes
+        # from RAW detections (Stage 2 only needs ball presence/points).
+        tracker_rows: Any = None
+        try:
+            tracker = self._get_tracker(str(tracker_engine))
+            tracker_rows = tracker.update(boxes.cpu().numpy(), result.orig_img)
+        except Exception:
+            tracker_rows = None
+
+        if tracker_rows is not None and len(tracker_rows):
+            for row in tracker_rows:
+                # row layout: [x1, y1, x2, y2, track_id, score, cls, det_idx]
+                if int(row[6]) != 0:
+                    continue
+                detections.append(
+                    FrameDetection(
+                        track_id=int(row[4]),
+                        class_id=0,
+                        confidence=float(row[5]),
+                        bbox_xyxy=(float(row[0]), float(row[1]), float(row[2]), float(row[3])),
+                    )
+                )
+
+        for xyxy, cls_val, conf_val in zip(xyxy_list, cls_list, conf_list):
+            if int(cls_val) != 32:
+                continue
             detections.append(
                 FrameDetection(
-                    track_id=int(id_val) if id_val is not None else None,
-                    class_id=int(cls_val),
+                    track_id=None,
+                    class_id=32,
                     confidence=float(conf_val),
                     bbox_xyxy=(float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])),
                 )
@@ -101,6 +209,7 @@ class TrackAccumulator:
     normalized_points: List[Dict[str, float]] = field(default_factory=list)
     best_frame_filename: Optional[str] = None
     best_confidence: float = -1.0
+    number_crops: List[Any] = field(default_factory=list)
 
 
 def _format_mmss(seconds: float) -> str:
@@ -243,6 +352,7 @@ def run_stage2_tracking(
         output_frames_dir.mkdir(parents=True, exist_ok=True)
         active_detector = detector or UltralyticsDetectorTracker()
         suppress_grass = should_suppress_grass(team_one_color, team_two_color)
+        ocr_engine = get_active_engine()
 
         total_span_frames = max(1, end_frame_idx - start_frame_idx)
         estimated_samples = max(1, total_span_frames // frame_step + 1)
@@ -323,6 +433,15 @@ def run_stage2_tracking(
                     acc.confidence_sum += kit_conf
                     if torso_bgr is not None:
                         acc.bgr_samples.append(torso_bgr)
+
+                    # Stage 3: collect upper-torso crops for jersey-number OCR voting
+                    if (
+                        len(acc.number_crops) < MAX_SAMPLES_PER_TRACK
+                        and acc.frames_seen % 2 == 1
+                    ):
+                        number_roi = extract_number_roi(frame, det.bbox_xyxy)
+                        if number_roi is not None:
+                            acc.number_crops.append(number_roi)
 
                     cx_norm = round(min(1.0, max(0.0, ((x1 + x2) * 0.5) / max(1, fw))), 4)
                     cy_norm = round(min(1.0, max(0.0, y2 / max(1, fh))), 4)
@@ -435,6 +554,22 @@ def run_stage2_tracking(
                 r_avg = sum(s[2] for s in acc.bgr_samples) // len(acc.bgr_samples)
                 avg_hex = bgr_to_hex((b_avg, g_avg, r_avg))
 
+            # Stage 3: evidence-based jersey number reading (never guessed)
+            jersey_ocr = vote_jersey_number(acc.number_crops, engine=ocr_engine)
+            if acc.number_crops:
+                crop_name = f"ocr_track_{acc.track_id}.jpg"
+                try:
+                    cv2.imwrite(
+                        str(output_frames_dir / crop_name),
+                        acc.number_crops[0],
+                        [cv2.IMWRITE_JPEG_QUALITY, 88],
+                    )
+                    jersey_ocr["cropFilename"] = crop_name
+                except Exception:
+                    jersey_ocr["cropFilename"] = None
+            else:
+                jersey_ocr["cropFilename"] = None
+
             final_tracks.append(
                 {
                     "trackId": acc.track_id,
@@ -446,14 +581,35 @@ def run_stage2_tracking(
                     "lastSeenSec": acc.last_seen_sec,
                     "samplePoints": acc.normalized_points,
                     "bestFrameFilename": acc.best_frame_filename,
+                    "jerseyOcr": jersey_ocr,
                 }
             )
+
+        # Stage 3: consolidated log of uncertain cases requiring coach review
+        uncertain_cases: List[Dict[str, Any]] = []
+        for trk in final_tracks:
+            reasons: List[str] = []
+            if trk["teamSide"] == "uncertain":
+                reasons.append("team_unclassified")
+            ocr_state = (trk.get("jerseyOcr") or {}).get("state", "unavailable")
+            if ocr_state != "read":
+                reasons.append(f"ocr_{ocr_state}")
+            if reasons:
+                uncertain_cases.append(
+                    {
+                        "trackId": trk["trackId"],
+                        "reasons": reasons,
+                        "teamSide": trk["teamSide"],
+                        "jerseyOcrState": ocr_state,
+                    }
+                )
 
         ball_rate = round((ball_frames / frames_processed), 3) if frames_processed > 0 else 0.0
 
         return {
             "trackerEngine": tracker_engine,
             "modelName": "yolov8n",
+            "ocrEngine": ocr_engine,
             "sampleFps": effective_sample_fps,
             "videoResolution": {"width": width, "height": height, "nativeFps": round(native_fps, 2)},
             "windowStartSec": clamped_start,
@@ -467,6 +623,7 @@ def run_stage2_tracking(
             "ballDetectionRate": ball_rate,
             "keyframes": keyframes,
             "tracks": final_tracks,
+            "uncertainCases": uncertain_cases,
             "ballPoints": ball_points[:240],
             "calibrationNote": "الإحداثيات معيارية [0-1] داخل إطار الكاميرا؛ لا يتم ادعاء قياس سرعة (كم/س) أو مسافة (متر) حقيقية بدون معايرة الملعب.",
         }

@@ -27,6 +27,7 @@ interface Stage2TrackingPanelProps {
   initialResults: Record<string, TrackingResultRecord>;
   onJobsChange: (nextJobs: AnalysisJobRecord[]) => void;
   onJumpToTimestamp: (sec: number) => void;
+  onResultsChange?: (results: Record<string, TrackingResultRecord>) => void;
 }
 
 export function Stage2TrackingPanel({
@@ -35,6 +36,7 @@ export function Stage2TrackingPanel({
   initialResults,
   onJobsChange,
   onJumpToTimestamp,
+  onResultsChange,
 }: Stage2TrackingPanelProps) {
   const [selectedJobId, setSelectedJobId] = useState<string>(jobs[0]?.id || "");
   const [resultsByJob, setResultsByJob] =
@@ -55,6 +57,12 @@ export function Stage2TrackingPanel({
 
   const isRunning =
     selectedJob?.status === "queued_worker" || selectedJob?.status === "processing";
+
+  // Share freshly completed results with sibling panels (Stage 3 OCR / Stage 4)
+  useEffect(() => {
+    onResultsChange?.(resultsByJob);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resultsByJob]);
 
   useEffect(() => {
     if (!selectedJob || !isRunning) return;

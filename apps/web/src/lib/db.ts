@@ -8,6 +8,17 @@ interface SqliteStatement {
   all(...params: unknown[]): Array<Record<string, unknown>>;
 }
 
+function ensureColumns(db: SqliteDatabase, table: string, columns: Record<string, string>): void {
+  const existing = new Set(
+    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
+  }
+}
+
 export interface SqliteDatabase {
   exec(sql: string): void;
   prepare(sql: string): SqliteStatement;
@@ -148,7 +159,28 @@ function initializeSchema(db: SqliteDatabase): void {
       FOREIGN KEY (job_id) REFERENCES analysis_jobs(id) ON DELETE CASCADE,
       FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS analysis_reports (
+      id TEXT PRIMARY KEY,
+      match_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      owner_id TEXT NOT NULL,
+      report_type TEXT NOT NULL,
+      target_player_id TEXT,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
+      FOREIGN KEY (job_id) REFERENCES analysis_jobs(id) ON DELETE CASCADE,
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
+
+  // Stage 3 columns (added to databases created before Stage 3)
+  ensureColumns(db, "tracking_results", {
+    ocr_engine: "TEXT",
+    uncertain_cases_json: "TEXT NOT NULL DEFAULT '[]'",
+  });
 }
 
 export function getDb(): SqliteDatabase {

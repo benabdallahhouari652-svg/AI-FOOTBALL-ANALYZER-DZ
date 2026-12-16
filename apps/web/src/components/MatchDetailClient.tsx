@@ -12,8 +12,10 @@ import {
   Trash2,
   UserPlus,
 } from "lucide-react";
+import { AnalysisReportPanel } from "./AnalysisReportPanel";
 import { AnalysisTypeBadge, JobStatusBadge } from "./AnalysisBadge";
 import { Stage2TrackingPanel } from "./Stage2TrackingPanel";
+import { Stage3OcrPanel } from "./Stage3OcrPanel";
 import {
   estimateKitSeparationScore,
   formatBytes,
@@ -44,6 +46,9 @@ export function MatchDetailClient({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [match, setMatch] = useState<MatchWithJobs>(initialMatch);
   const [players, setPlayers] = useState<PlayerRecord[]>(initialPlayers);
+  const [trackingResults, setTrackingResults] = useState<Record<string, TrackingResultRecord>>(
+    initialTrackingResults
+  );
   const [activePreviewJob, setActivePreviewJob] = useState<AnalysisJobRecord | null>(null);
   const [videoPlaybackWarning, setVideoPlaybackWarning] = useState<string | null>(null);
 
@@ -264,13 +269,33 @@ export function MatchDetailClient({
       <Stage2TrackingPanel
         match={match}
         jobs={match.jobs}
-        initialResults={initialTrackingResults}
+        initialResults={trackingResults}
         onJobsChange={(nextJobs) =>
           setMatch((prev) => ({
             ...prev,
             jobs: nextJobs,
           }))
         }
+        onJumpToTimestamp={jumpToTimestamp}
+        onResultsChange={setTrackingResults}
+      />
+
+      {/* Stage 3: jersey OCR readings + manual correction / tracker binding */}
+      <Stage3OcrPanel
+        match={match}
+        jobs={match.jobs}
+        initialResults={trackingResults}
+        players={players}
+        onPlayersChange={setPlayers}
+        onJumpToTimestamp={jumpToTimestamp}
+      />
+
+      {/* Stage 4: evidence-based analysis engine reports */}
+      <AnalysisReportPanel
+        match={match}
+        jobs={match.jobs}
+        initialResults={trackingResults}
+        players={players}
         onJumpToTimestamp={jumpToTimestamp}
       />
 

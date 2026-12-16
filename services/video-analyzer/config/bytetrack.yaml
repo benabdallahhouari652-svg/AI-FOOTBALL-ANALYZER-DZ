@@ -1,0 +1,14 @@
+# ByteTrack config tuned for football analysis (Stage 2 service default).
+# The ball is small and often partially occluded by players (conf 0.15-0.6).
+# With the stock high threshold (0.5) those detections fall into the low tier,
+# which can only associate with existing tracks — so a fast-moving ball is
+# silently dropped. Lowering both thresholds lets every confident-enough ball
+# detection open its own track (ball identity churn is irrelevant: Stage 2
+# only needs ball PRESENCE per frame). Person IDs (>0.85) are unaffected.
+tracker_type: bytetrack
+track_high_thresh: 0.15
+track_low_thresh: 0.05
+new_track_thresh: 0.15
+track_buffer: 30
+match_thresh: 0.75
+fuse_score: True

@@ -205,6 +205,16 @@ export function getDictionary(locale: Locale = "ar"): Dictionary {
   return AR_DICT;
 }
 
+/** Arabic display labels for analysis types (API responses & reports). */
+export const ANALYSIS_TYPE_LABELS: Record<string, string> = {
+  comprehensive: "تحليل شامل",
+  defensive: "التحليل الدفاعي",
+  offensive: "التحليل الهجومي",
+  tactical: "التحليل التكتيكي",
+  goalkeeper: "تحليل حراس المرمى",
+  individual: "تحليل لاعب محدد",
+};
+
 export function getDirection(locale: Locale = "ar"): "rtl" | "ltr" {
   return locale === "ar" ? "rtl" : "ltr";
 }

@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app.job_manager import Stage2JobManager
+from app.jersey_ocr import get_active_engine, tesseract_available
 
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi"}
 
@@ -37,7 +38,7 @@ job_manager = Stage2JobManager(state_db_path=STATE_DB_PATH, frames_root=FRAMES_R
 
 app = FastAPI(
     title="AI Football Analyzer DZ - Video Service",
-    version="0.2.0",
+    version="0.3.0",
     description="FastAPI microservice for video probing, YOLO player/ball detection, ByteTrack/BoT-SORT tracking, and kit classification.",
 )
 
@@ -65,6 +66,8 @@ class CapabilitiesResponse(BaseModel):
     opencv_available: bool
     yolo_available: bool
     easyocr_available: bool
+    tesseract_available: bool
+    ocr_engine: str
     supported_formats: list[str]
     supported_trackers: list[str]
     timestamp: str
@@ -155,13 +158,15 @@ _STAGE1_JOBS: dict[str, JobRecord] = {}
 @app.get("/health", response_model=CapabilitiesResponse)
 def health_check() -> CapabilitiesResponse:
     return CapabilitiesResponse(
-        stage="stage_2_tracking",
+        stage="stage_3_ocr_tracking",
         service="ai-football-analyzer-dz-video-service",
         status="ok",
         ffmpeg_available=shutil.which("ffmpeg") is not None,
         opencv_available=_has_module("cv2"),
         yolo_available=_has_module("ultralytics"),
         easyocr_available=_has_module("easyocr"),
+        tesseract_available=tesseract_available(),
+        ocr_engine=get_active_engine(),
         supported_formats=["MP4", "MOV", "AVI"],
         supported_trackers=["bytetrack", "botsort"],
         timestamp=datetime.now(timezone.utc).isoformat(),

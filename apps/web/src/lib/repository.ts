@@ -9,12 +9,15 @@ import {
 import { validateTimeWindow } from "./time";
 import type {
   AnalysisJobRecord,
+  AnalysisReportPayload,
+  AnalysisReportRecord,
   AnalysisType,
   DashboardMetrics,
   JobStatus,
   MatchRecord,
   MatchWithJobs,
   PlayerRecord,
+  ReportType,
   SystemHealth,
   TargetScope,
   TeamSide,
@@ -505,6 +508,263 @@ export function deletePlayer(playerId: string, ownerId: string): boolean {
   return res.changes > 0;
 }
 
+// ---------- Stage 3: manual correction & tracker-ID binding ----------
+
+export function updatePlayerDetails(params: {
+  id: string;
+  ownerId: string;
+  teamSide?: TeamSide;
+  playerName?: string;
+  jerseyNumber?: number | null;
+  position?: string;
+  verifiedByCoach?: boolean;
+}): PlayerRecord {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT * FROM players WHERE id = ? AND owner_id = ?")
+    .get(params.id, params.ownerId) as Record<string, unknown> | undefined;
+  if (!existing) throw new Error("اللاعب غير موجود.");
+
+  const nextName =
+    params.playerName !== undefined ? params.playerName.trim() : String(existing.player_name);
+  if (!nextName) throw new Error("اسم اللاعب مطلوب.");
+
+  const nextJersey =
+    params.jerseyNumber !== undefined ? params.jerseyNumber : existing.jersey_number;
+  if (
+    nextJersey !== null &&
+    nextJersey !== undefined &&
+    (!Number.isInteger(Number(nextJersey)) ||
+      Number(nextJersey) < 0 ||
+      Number(nextJersey) > 99)
+  ) {
+    throw new Error("رقم القميص يجب أن يكون بين 0 و 99.");
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE players SET team_side = ?, player_name = ?, jersey_number = ?, position = ?,
+       verified_by_coach = ?, updated_at = ?
+     WHERE id = ? AND owner_id = ?`
+  ).run(
+    params.teamSide ?? String(existing.team_side),
+    nextName,
+    nextJersey === undefined ? null : nextJersey,
+    (params.position !== undefined ? params.position.trim() : String(existing.position)) ||
+      "غير محدد",
+    params.verifiedByCoach !== undefined
+      ? params.verifiedByCoach
+        ? 1
+        : 0
+      : Number(existing.verified_by_coach),
+    now,
+    params.id,
+    params.ownerId
+  );
+
+  const updated = db.prepare("SELECT * FROM players WHERE id = ?").get(params.id);
+  if (!updated) throw new Error("فشل قراءة اللاعب المحدّث.");
+  return rowToPlayer(updated);
+}
+
+export function linkTrackToPlayer(params: {
+  ownerId: string;
+  jobId: string;
+  trackId: number;
+  playerId: string;
+  jerseyNumber?: number | null;
+}): PlayerRecord {
+  const job = getJobById(params.jobId, params.ownerId);
+  if (!job) throw new Error("مهمة التحليل غير موجودة.");
+
+  const db = getDb();
+  const playerRow = db
+    .prepare("SELECT * FROM players WHERE id = ? AND owner_id = ?")
+    .get(params.playerId, params.ownerId) as Record<string, unknown> | undefined;
+  if (!playerRow) throw new Error("اللاعب غير موجود.");
+  if (String(playerRow.match_id) !== job.matchId) {
+    throw new Error("اللاعب لا ينتمي إلى هذه المباراة.");
+  }
+
+  const tracking = getTrackingResultForJob(params.jobId, params.ownerId);
+  if (!tracking) throw new Error("نتائج التتبع غير جاهزة لهذه المهمة.");
+  const track = tracking.tracks.find((t) => t.trackId === params.trackId);
+  if (!track) throw new Error("معرف التتبع غير موجود في النتائج.");
+
+  const trackerIds = new Set<number>(
+    JSON.parse(String(playerRow.tracker_ids_json || "[]")) as number[]
+  );
+  trackerIds.add(params.trackId);
+
+  // Jersey number priority: explicit coach correction > existing > adopted OCR read
+  let nextJersey: number | null =
+    playerRow.jersey_number !== null && playerRow.jersey_number !== undefined
+      ? Number(playerRow.jersey_number)
+      : null;
+  let verified = Number(playerRow.verified_by_coach) === 1;
+  if (params.jerseyNumber !== undefined && params.jerseyNumber !== null) {
+    nextJersey = params.jerseyNumber;
+    verified = true; // coach-supplied number overrides OCR
+  } else if (nextJersey === null && track.jerseyOcr?.state === "read" && track.jerseyOcr.number !== null) {
+    nextJersey = track.jerseyOcr.number;
+    verified = false; // AI-derived, awaits coach confirmation
+  }
+
+  const ocrConf =
+    track.jerseyOcr?.state === "read" ? track.jerseyOcr.confidence : null;
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE players SET tracker_ids_json = ?, jersey_number = ?, ocr_confidence = ?,
+       verified_by_coach = ?, updated_at = ?
+     WHERE id = ? AND owner_id = ?`
+  ).run(
+    JSON.stringify([...trackerIds]),
+    nextJersey,
+    ocrConf,
+    verified ? 1 : 0,
+    now,
+    params.playerId,
+    params.ownerId
+  );
+
+  const updated = db.prepare("SELECT * FROM players WHERE id = ?").get(params.playerId);
+  if (!updated) throw new Error("فشل تحديث ربط اللاعب.");
+  return rowToPlayer(updated);
+}
+
+export function unlinkTrackFromPlayer(params: {
+  ownerId: string;
+  playerId: string;
+  trackId: number;
+}): PlayerRecord {
+  const db = getDb();
+  const playerRow = db
+    .prepare("SELECT * FROM players WHERE id = ? AND owner_id = ?")
+    .get(params.playerId, params.ownerId) as Record<string, unknown> | undefined;
+  if (!playerRow) throw new Error("اللاعب غير موجود.");
+
+  const trackerIds = (
+    JSON.parse(String(playerRow.tracker_ids_json || "[]")) as number[]
+  ).filter((id) => id !== params.trackId);
+
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE players SET tracker_ids_json = ?, updated_at = ? WHERE id = ? AND owner_id = ?"
+  ).run(JSON.stringify(trackerIds), now, params.playerId, params.ownerId);
+
+  const updated = db.prepare("SELECT * FROM players WHERE id = ?").get(params.playerId);
+  if (!updated) throw new Error("فشل تحديث اللاعب.");
+  return rowToPlayer(updated);
+}
+
+// ---------- Stage 4: persisted analysis reports ----------
+
+function rowToAnalysisReport(row: Record<string, unknown>): AnalysisReportRecord {
+  return {
+    id: String(row.id),
+    matchId: String(row.match_id),
+    jobId: String(row.job_id),
+    ownerId: String(row.owner_id),
+    reportType: String(row.report_type) as ReportType,
+    targetPlayerId: row.target_player_id ? String(row.target_player_id) : null,
+    payload: JSON.parse(String(row.payload_json)) as AnalysisReportPayload,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function saveAnalysisReport(params: {
+  matchId: string;
+  jobId: string;
+  ownerId: string;
+  reportType: ReportType;
+  targetPlayerId?: string | null;
+  payload: AnalysisReportPayload;
+}): AnalysisReportRecord {
+  const match = getMatchById(params.matchId, params.ownerId);
+  if (!match) throw new Error("المباراة غير موجودة.");
+  const job = match.jobs.find((j) => j.id === params.jobId);
+  if (!job) throw new Error("مهمة التحليل غير موجودة لهذه المباراة.");
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare(
+      "SELECT id FROM analysis_reports WHERE job_id = ? AND owner_id = ? AND report_type = ? AND COALESCE(target_player_id, '') = ?"
+    )
+    .get(
+      params.jobId,
+      params.ownerId,
+      params.reportType,
+      params.targetPlayerId || ""
+    ) as Record<string, unknown> | undefined;
+
+  if (existing) {
+    db.prepare(
+      "UPDATE analysis_reports SET payload_json = ?, updated_at = ? WHERE id = ?"
+    ).run(JSON.stringify(params.payload), now, String(existing.id));
+    const row = db.prepare("SELECT * FROM analysis_reports WHERE id = ?").get(String(existing.id));
+    if (!row) throw new Error("فشل تحديث التقرير.");
+    return rowToAnalysisReport(row);
+  }
+
+  const id = crypto.randomUUID();
+  db.prepare(
+    `INSERT INTO analysis_reports (
+      id, match_id, job_id, owner_id, report_type, target_player_id,
+      payload_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    params.matchId,
+    params.jobId,
+    params.ownerId,
+    params.reportType,
+    params.targetPlayerId || null,
+    JSON.stringify(params.payload),
+    now,
+    now
+  );
+  const row = db.prepare("SELECT * FROM analysis_reports WHERE id = ?").get(id);
+  if (!row) throw new Error("فشل حفظ التقرير.");
+  return rowToAnalysisReport(row);
+}
+
+export function listAnalysisReports(
+  ownerId: string,
+  matchId?: string,
+  jobId?: string
+): AnalysisReportRecord[] {
+  const db = getDb();
+  const clauses = ["owner_id = ?"];
+  const args: unknown[] = [ownerId];
+  if (matchId) {
+    clauses.push("match_id = ?");
+    args.push(matchId);
+  }
+  if (jobId) {
+    clauses.push("job_id = ?");
+    args.push(jobId);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM analysis_reports WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC`
+    )
+    .all(...args);
+  return rows.map(rowToAnalysisReport);
+}
+
+export function getAnalysisReport(
+  reportId: string,
+  ownerId: string
+): AnalysisReportRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM analysis_reports WHERE id = ? AND owner_id = ?")
+    .get(reportId, ownerId);
+  return row ? rowToAnalysisReport(row) : null;
+}
+
 export function getDashboardMetrics(ownerId: string): DashboardMetrics {
   const db = getDb();
   const matchAgg = db
@@ -588,6 +848,7 @@ function rowToTrackingResult(row: Record<string, unknown>): TrackingResultRecord
     jobId: String(row.job_id),
     trackerEngine: String(row.tracker_engine) as TrackerEngine,
     modelName: String(row.model_name),
+    ocrEngine: row.ocr_engine ? String(row.ocr_engine) : undefined,
     sampleFps: Number(row.sample_fps),
     videoResolution: JSON.parse(String(row.video_resolution_json || "{}")),
     framesProcessed: Number(row.frames_processed),
@@ -599,6 +860,7 @@ function rowToTrackingResult(row: Record<string, unknown>): TrackingResultRecord
     ballDetectionRate: Number(row.ball_detection_rate),
     keyframes: JSON.parse(String(row.keyframes_json || "[]")),
     tracks: JSON.parse(String(row.tracks_json || "[]")),
+    uncertainCases: JSON.parse(String(row.uncertain_cases_json || "[]")),
     ballPoints: JSON.parse(String(row.ball_points_json || "[]")),
     calibrationNote: String(row.calibration_note ?? ""),
     createdAt: String(row.created_at),
@@ -773,8 +1035,9 @@ export async function syncJobWithFastApi(
               video_resolution_json, frames_processed, total_player_tracks,
               team_one_tracks, team_two_tracks, uncertain_tracks,
               ball_detections_count, ball_detection_rate,
-              keyframes_json, tracks_json, ball_points_json, calibration_note, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              keyframes_json, tracks_json, ball_points_json, calibration_note, created_at,
+              ocr_engine, uncertain_cases_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).run(
             job.id,
             ownerId,
@@ -793,7 +1056,9 @@ export async function syncJobWithFastApi(
             JSON.stringify(r.tracks || []),
             JSON.stringify(r.ballPoints || []),
             r.calibrationNote || "",
-            now
+            now,
+            r.ocrEngine || null,
+            JSON.stringify(r.uncertainCases || [])
           );
           db.prepare("UPDATE matches SET status = 'completed', updated_at = ? WHERE id = ?").run(
             now,

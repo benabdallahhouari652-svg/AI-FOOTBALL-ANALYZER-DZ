@@ -18,9 +18,13 @@ class VideoServiceStage1Tests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["status"], "ok")
-        self.assertEqual(body["stage"], "stage_2_tracking")
+        self.assertEqual(body["stage"], "stage_3_ocr_tracking")
         self.assertEqual(body["supported_formats"], ["MP4", "MOV", "AVI"])
         self.assertEqual(body["supported_trackers"], ["bytetrack", "botsort"])
+        # Stage 3 OCR capability reporting
+        self.assertIn(body["ocr_engine"], ("easyocr", "tesseract", "opencv_digit_fallback"))
+        self.assertIn("tesseract_available", body)
+        self.assertIn("easyocr_available", body)
 
     def test_validate_job_rejects_invalid_window(self) -> None:
         res = self.client.post(
