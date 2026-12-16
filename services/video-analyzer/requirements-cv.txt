@@ -1,0 +1,8 @@
+# Stage 2 & Stage 3 Computer Vision & Tracking Dependencies
+# Install in Stage 2 after validating hardware / CPU / CUDA environment:
+opencv-python>=4.10.0
+ultralytics>=8.3.0
+supervision>=0.25.0
+easyocr>=1.7.2
+numpy>=1.26.4,<2.3.0
+scipy>=1.13.0
