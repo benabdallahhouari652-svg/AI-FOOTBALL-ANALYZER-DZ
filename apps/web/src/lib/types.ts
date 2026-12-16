@@ -27,7 +27,69 @@ export type JobStatus =
   | "queued_worker"
   | "processing"
   | "completed"
-  | "failed";
+  | "failed"
+  | "cancelled";
+
+export type TrackerEngine = "bytetrack" | "botsort";
+
+export type TrackTeamSide = "team_one" | "team_two" | "uncertain";
+
+export interface TrackingPoint {
+  t: number;
+  x: number;
+  y: number;
+}
+
+export interface BallPoint {
+  t: number;
+  x: number;
+  y: number;
+  confidence: number;
+}
+
+export interface TrackingTrackRecord {
+  trackId: number;
+  teamSide: TrackTeamSide;
+  teamConfidence: number;
+  avgJerseyHex: string;
+  framesSeen: number;
+  firstSeenSec: number;
+  lastSeenSec: number;
+  samplePoints: TrackingPoint[];
+  bestFrameFilename: string | null;
+}
+
+export interface TrackingKeyframe {
+  filename: string;
+  timestampSec: number;
+  timestampLabel: string;
+  playersCount: number;
+  ballDetected: boolean;
+}
+
+export interface TrackingResultRecord {
+  jobId: string;
+  trackerEngine: TrackerEngine;
+  modelName: string;
+  sampleFps: number;
+  videoResolution: {
+    width: number;
+    height: number;
+    nativeFps: number;
+  };
+  framesProcessed: number;
+  totalPlayerTracks: number;
+  teamOneTracks: number;
+  teamTwoTracks: number;
+  uncertainTracks: number;
+  ballDetectionsCount: number;
+  ballDetectionRate: number;
+  keyframes: TrackingKeyframe[];
+  tracks: TrackingTrackRecord[];
+  ballPoints: BallPoint[];
+  calibrationNote: string;
+  createdAt: string;
+}
 
 export interface UserProfile {
   id: string;

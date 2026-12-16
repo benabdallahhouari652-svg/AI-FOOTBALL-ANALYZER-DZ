@@ -2,7 +2,11 @@ import React from "react";
 import { notFound } from "next/navigation";
 import { MatchDetailClient } from "@/components/MatchDetailClient";
 import { withAuthenticatedShell } from "@/components/ProtectedShell";
-import { getMatchById, listPlayers } from "@/lib/repository";
+import {
+  getMatchById,
+  getTrackingResultsForMatch,
+  listPlayers,
+} from "@/lib/repository";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +23,13 @@ export default async function MatchDetailPage({
       notFound();
     }
     const players = listPlayers(user.id, match.id);
-    return <MatchDetailClient initialMatch={match} initialPlayers={players} />;
+    const trackingResults = getTrackingResultsForMatch(match.id, user.id);
+    return (
+      <MatchDetailClient
+        initialMatch={match}
+        initialPlayers={players}
+        initialTrackingResults={trackingResults}
+      />
+    );
   });
 }

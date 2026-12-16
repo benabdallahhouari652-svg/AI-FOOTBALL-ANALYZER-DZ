@@ -125,6 +125,29 @@ function initializeSchema(db: SqliteDatabase): void {
       FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (target_player_id) REFERENCES players(id) ON DELETE SET NULL
     );
+
+    CREATE TABLE IF NOT EXISTS tracking_results (
+      job_id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      tracker_engine TEXT NOT NULL,
+      model_name TEXT NOT NULL,
+      sample_fps REAL NOT NULL,
+      video_resolution_json TEXT NOT NULL,
+      frames_processed INTEGER NOT NULL DEFAULT 0,
+      total_player_tracks INTEGER NOT NULL DEFAULT 0,
+      team_one_tracks INTEGER NOT NULL DEFAULT 0,
+      team_two_tracks INTEGER NOT NULL DEFAULT 0,
+      uncertain_tracks INTEGER NOT NULL DEFAULT 0,
+      ball_detections_count INTEGER NOT NULL DEFAULT 0,
+      ball_detection_rate REAL NOT NULL DEFAULT 0,
+      keyframes_json TEXT NOT NULL DEFAULT '[]',
+      tracks_json TEXT NOT NULL DEFAULT '[]',
+      ball_points_json TEXT NOT NULL DEFAULT '[]',
+      calibration_note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (job_id) REFERENCES analysis_jobs(id) ON DELETE CASCADE,
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 }
 

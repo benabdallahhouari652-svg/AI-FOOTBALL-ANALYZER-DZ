@@ -18,6 +18,8 @@ import type {
   SystemHealth,
   TargetScope,
   TeamSide,
+  TrackerEngine,
+  TrackingResultRecord,
 } from "./types";
 import { deleteStoredVideoFile, getUploadSession, resolveSafeVideoPath } from "./video-storage";
 
@@ -579,4 +581,263 @@ export async function getSystemHealth(): Promise<SystemHealth> {
     videoServiceOnline,
     videoServiceCapabilities,
   };
+}
+
+function rowToTrackingResult(row: Record<string, unknown>): TrackingResultRecord {
+  return {
+    jobId: String(row.job_id),
+    trackerEngine: String(row.tracker_engine) as TrackerEngine,
+    modelName: String(row.model_name),
+    sampleFps: Number(row.sample_fps),
+    videoResolution: JSON.parse(String(row.video_resolution_json || "{}")),
+    framesProcessed: Number(row.frames_processed),
+    totalPlayerTracks: Number(row.total_player_tracks),
+    teamOneTracks: Number(row.team_one_tracks),
+    teamTwoTracks: Number(row.team_two_tracks),
+    uncertainTracks: Number(row.uncertain_tracks),
+    ballDetectionsCount: Number(row.ball_detections_count),
+    ballDetectionRate: Number(row.ball_detection_rate),
+    keyframes: JSON.parse(String(row.keyframes_json || "[]")),
+    tracks: JSON.parse(String(row.tracks_json || "[]")),
+    ballPoints: JSON.parse(String(row.ball_points_json || "[]")),
+    calibrationNote: String(row.calibration_note ?? ""),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function getJobById(jobId: string, ownerId: string): AnalysisJobRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM analysis_jobs WHERE id = ? AND owner_id = ?")
+    .get(jobId, ownerId);
+  return row ? rowToJob(row) : null;
+}
+
+export function getTrackingResultForJob(
+  jobId: string,
+  ownerId: string
+): TrackingResultRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM tracking_results WHERE job_id = ? AND owner_id = ?")
+    .get(jobId, ownerId);
+  return row ? rowToTrackingResult(row) : null;
+}
+
+export function getTrackingResultsForMatch(
+  matchId: string,
+  ownerId: string
+): Record<string, TrackingResultRecord> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT tr.* FROM tracking_results tr
+       INNER JOIN analysis_jobs aj ON aj.id = tr.job_id
+       WHERE aj.match_id = ? AND tr.owner_id = ?`
+    )
+    .all(matchId, ownerId);
+  const map: Record<string, TrackingResultRecord> = {};
+  for (const row of rows) {
+    const rec = rowToTrackingResult(row);
+    map[rec.jobId] = rec;
+  }
+  return map;
+}
+
+export async function startStage2TrackingForJob(params: {
+  ownerId: string;
+  jobId: string;
+  trackerEngine?: TrackerEngine;
+  sampleFps?: number;
+}): Promise<AnalysisJobRecord> {
+  const job = getJobById(params.jobId, params.ownerId);
+  if (!job) throw new Error("مهمة التحليل غير موجودة.");
+
+  const match = getMatchById(job.matchId, params.ownerId);
+  if (!match) throw new Error("المباراة المرتبطة غير موجودة.");
+
+  const absVideoPath = resolveSafeVideoPath(match.videoStoragePath);
+  const baseUrl = getVideoServiceUrl();
+
+  const res = await fetch(`${baseUrl}/api/v1/jobs/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      match_id: match.id,
+      video_path: absVideoPath,
+      start_time_sec: job.startTimeSec,
+      end_time_sec: job.endTimeSec,
+      team_one_name: match.teamOneName,
+      team_one_color: match.teamOneColor,
+      team_one_secondary_color: match.teamOneSecondaryColor,
+      team_two_name: match.teamTwoName,
+      team_two_color: match.teamTwoColor,
+      team_two_secondary_color: match.teamTwoSecondaryColor,
+      tracker_engine: params.trackerEngine || "bytetrack",
+      sample_fps: params.sampleFps ?? 2.0,
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(
+      errBody.detail || "تعذر تشغيل خدمة الرؤية الحاسوبية (تأكد من تشغيل FastAPI على المنفذ 8000)."
+    );
+  }
+
+  const data = (await res.json()) as {
+    job_id: string;
+    status: JobStatus;
+    progress: number;
+    stage_note: string;
+  };
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE analysis_jobs
+     SET external_job_id = ?, status = ?, progress = ?, stage_note = ?, error_message = NULL, updated_at = ?
+     WHERE id = ? AND owner_id = ?`
+  ).run(
+    data.job_id,
+    data.status || "queued_worker",
+    data.progress ?? 1,
+    data.stage_note || "في قائمة المعالجة الخلفية...",
+    now,
+    job.id,
+    params.ownerId
+  );
+
+  db.prepare("UPDATE matches SET status = 'processing', updated_at = ? WHERE id = ?").run(
+    now,
+    match.id
+  );
+
+  const updated = getJobById(job.id, params.ownerId);
+  if (!updated) throw new Error("Failed to read updated job.");
+  return updated;
+}
+
+export async function syncJobWithFastApi(
+  jobId: string,
+  ownerId: string
+): Promise<{ job: AnalysisJobRecord; trackingResult: TrackingResultRecord | null }> {
+  const job = getJobById(jobId, ownerId);
+  if (!job) throw new Error("مهمة التحليل غير موجودة.");
+
+  let trackingResult = getTrackingResultForJob(job.id, ownerId);
+
+  if (
+    job.externalJobId &&
+    (job.status === "queued_worker" || job.status === "processing")
+  ) {
+    try {
+      const baseUrl = getVideoServiceUrl();
+      const res = await fetch(`${baseUrl}/api/v1/jobs/${job.externalJobId}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const remote = (await res.json()) as {
+          status: JobStatus;
+          progress: number;
+          stage_note?: string;
+          note?: string;
+          error_message?: string | null;
+          result?: Omit<TrackingResultRecord, "jobId" | "createdAt"> | null;
+        };
+
+        const db = getDb();
+        const now = new Date().toISOString();
+        const nextStatus = remote.status;
+        const nextNote = remote.stage_note || remote.note || job.stageNote;
+
+        db.prepare(
+          `UPDATE analysis_jobs
+           SET status = ?, progress = ?, stage_note = ?, error_message = ?, updated_at = ?
+           WHERE id = ? AND owner_id = ?`
+        ).run(
+          nextStatus,
+          remote.progress ?? job.progress,
+          nextNote,
+          remote.error_message ?? null,
+          now,
+          job.id,
+          ownerId
+        );
+
+        if (nextStatus === "completed" && remote.result) {
+          const r = remote.result;
+          db.prepare(
+            `INSERT OR REPLACE INTO tracking_results (
+              job_id, owner_id, tracker_engine, model_name, sample_fps,
+              video_resolution_json, frames_processed, total_player_tracks,
+              team_one_tracks, team_two_tracks, uncertain_tracks,
+              ball_detections_count, ball_detection_rate,
+              keyframes_json, tracks_json, ball_points_json, calibration_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            job.id,
+            ownerId,
+            r.trackerEngine,
+            r.modelName,
+            r.sampleFps,
+            JSON.stringify(r.videoResolution || {}),
+            r.framesProcessed,
+            r.totalPlayerTracks,
+            r.teamOneTracks,
+            r.teamTwoTracks,
+            r.uncertainTracks,
+            r.ballDetectionsCount,
+            r.ballDetectionRate,
+            JSON.stringify(r.keyframes || []),
+            JSON.stringify(r.tracks || []),
+            JSON.stringify(r.ballPoints || []),
+            r.calibrationNote || "",
+            now
+          );
+          db.prepare("UPDATE matches SET status = 'completed', updated_at = ? WHERE id = ?").run(
+            now,
+            job.matchId
+          );
+          trackingResult = getTrackingResultForJob(job.id, ownerId);
+        } else if (nextStatus === "failed") {
+          db.prepare("UPDATE matches SET status = 'failed', updated_at = ? WHERE id = ?").run(
+            now,
+            job.matchId
+          );
+        }
+      }
+    } catch {
+      // Non-fatal if FastAPI restarts transiently during polling.
+    }
+  }
+
+  const freshJob = getJobById(job.id, ownerId) || job;
+  return { job: freshJob, trackingResult };
+}
+
+export async function cancelStage2Job(
+  jobId: string,
+  ownerId: string
+): Promise<AnalysisJobRecord> {
+  const job = getJobById(jobId, ownerId);
+  if (!job) throw new Error("مهمة التحليل غير موجودة.");
+
+  if (job.externalJobId) {
+    try {
+      await fetch(`${getVideoServiceUrl()}/api/v1/jobs/${job.externalJobId}/cancel`, {
+        method: "POST",
+      });
+    } catch {
+      // Continue updating local state
+    }
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    "UPDATE analysis_jobs SET status = 'cancelled', stage_note = 'تم إلغاء المعالجة.', updated_at = ? WHERE id = ? AND owner_id = ?"
+  ).run(now, jobId, ownerId);
+
+  return getJobById(jobId, ownerId) || job;
 }

@@ -210,9 +210,10 @@ export default async function DashboardPage() {
               <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
                 <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold text-emerald-200">المرحلة 1: البنية والرفع والمدى الزمني</p>
+                  <p className="font-bold text-emerald-200">المرحلة 1 و2: البنية والرفع وتتبع اللاعبين</p>
                   <p className="text-slate-300 mt-0.5">
-                    مفعّلة وتعمل بالكامل (رفع مجزأ، شريط زمني، اختيار الفريقين والألوان، SQLite).
+                    مفعّلة: الرفع المجزأ، الشريط الزمني، اكتشاف اللاعبين والكرة بـ YOLO، وتتبع
+                    ByteTrack/BoT-SORT مع تصنيف الفريقين ودرجة الثقة.
                   </p>
                 </div>
               </div>

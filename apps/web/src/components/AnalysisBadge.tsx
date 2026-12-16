@@ -22,6 +22,10 @@ const JOB_STATUS_STYLES: Record<JobStatus, { label: string; className: string }>
     label: "فشل",
     className: "border-rose-500/40 bg-rose-500/10 text-rose-300",
   },
+  cancelled: {
+    label: "ملغاة",
+    className: "border-slate-500/40 bg-slate-500/10 text-slate-300",
+  },
 };
 
 const ANALYSIS_TYPE_LABELS: Record<AnalysisType, string> = {

@@ -13,6 +13,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { AnalysisTypeBadge, JobStatusBadge } from "./AnalysisBadge";
+import { Stage2TrackingPanel } from "./Stage2TrackingPanel";
 import {
   estimateKitSeparationScore,
   formatBytes,
@@ -26,16 +27,19 @@ import type {
   PlayerRecord,
   TargetScope,
   TeamSide,
+  TrackingResultRecord,
 } from "@/lib/types";
 
 interface MatchDetailClientProps {
   initialMatch: MatchWithJobs;
   initialPlayers: PlayerRecord[];
+  initialTrackingResults: Record<string, TrackingResultRecord>;
 }
 
 export function MatchDetailClient({
   initialMatch,
   initialPlayers,
+  initialTrackingResults,
 }: MatchDetailClientProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [match, setMatch] = useState<MatchWithJobs>(initialMatch);
@@ -76,6 +80,14 @@ export function MatchDetailClient({
   function stopPreview() {
     videoRef.current?.pause();
     setActivePreviewJob(null);
+  }
+
+  function jumpToTimestamp(sec: number) {
+    const vid = videoRef.current;
+    if (!vid) return;
+    setActivePreviewJob(null);
+    vid.currentTime = sec;
+    vid.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   function handleTimeUpdate() {
@@ -248,6 +260,19 @@ export function MatchDetailClient({
           />
         )}
       </section>
+
+      <Stage2TrackingPanel
+        match={match}
+        jobs={match.jobs}
+        initialResults={initialTrackingResults}
+        onJobsChange={(nextJobs) =>
+          setMatch((prev) => ({
+            ...prev,
+            jobs: nextJobs,
+          }))
+        }
+        onJumpToTimestamp={jumpToTimestamp}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Time-Windowed Analysis Jobs */}

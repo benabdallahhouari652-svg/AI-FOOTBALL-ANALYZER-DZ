@@ -34,7 +34,7 @@ export interface Dictionary {
 const AR_DICT: Dictionary = {
   brandName: "AI FOOTBALL ANALYZER DZ",
   brandSubtitle: "التحليل الفني والتكتيكي الذكي",
-  stageBadge: "المرحلة 1 · MVP قابل للتشغيل",
+  stageBadge: "المرحلة 2 · OpenCV + YOLO + ByteTrack",
   nav: {
     dashboard: "لوحة التحكم",
     newMatch: "مباراة جديدة",
@@ -90,7 +90,7 @@ const AR_DICT: Dictionary = {
 const FR_DICT: Dictionary = {
   brandName: "AI FOOTBALL ANALYZER DZ",
   brandSubtitle: "Analyse Technique & Tactique IA",
-  stageBadge: "Phase 1 · MVP Opérationnel",
+  stageBadge: "Phase 2 · OpenCV + YOLO + ByteTrack",
   nav: {
     dashboard: "Tableau de bord",
     newMatch: "Nouveau match",
@@ -146,7 +146,7 @@ const FR_DICT: Dictionary = {
 const EN_DICT: Dictionary = {
   brandName: "AI FOOTBALL ANALYZER DZ",
   brandSubtitle: "Smart Technical & Tactical Analysis",
-  stageBadge: "Stage 1 · Runnable MVP",
+  stageBadge: "Stage 2 · OpenCV + YOLO + ByteTrack",
   nav: {
     dashboard: "Dashboard",
     newMatch: "New Match",
