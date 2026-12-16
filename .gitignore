@@ -25,11 +25,20 @@ services/video-analyzer/.env
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/.session-secret
+services/video-analyzer/*.db
 storage/videos/*
 storage/chunks/*
+storage/frames/*
 !storage/videos/.gitkeep
 !storage/chunks/.gitkeep
+!storage/frames/.gitkeep
 !data/.gitkeep
+
+# Model Weights
+*.pt
+*.onnx
+runs/
 
 # Logs & OS
 *.log
