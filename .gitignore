@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+apps/web/node_modules/
+apps/web/.next/
+apps/web/out/
+apps/web/tsconfig.tsbuildinfo
+
+# Python
+.venv/
+services/video-analyzer/.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.local
+.env*.local
+apps/web/.env
+apps/web/.env.local
+services/video-analyzer/.env
+
+# Local Database & Video Storage
+data/*.db
+data/*.db-shm
+data/*.db-wal
+storage/videos/*
+storage/chunks/*
+!storage/videos/.gitkeep
+!storage/chunks/.gitkeep
+!data/.gitkeep
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
